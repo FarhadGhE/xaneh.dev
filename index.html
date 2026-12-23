@@ -35,14 +35,20 @@ body{position:relative;min-height:600px;overflow-x:hidden;background:var(--earth
 #lid{transition:opacity .9s ease}
 .open #front{transform:translateY(-820px)}
 .open #lid{opacity:0}
+#say{position:absolute;left:0;top:0;margin:0;max-width:min(250px,calc(100vw - 24px));padding:9px 15px 10px;border-radius:17px;background:#fff6ea;color:#1a1420;
+  font-size:17px;line-height:1.25;font-weight:600;text-wrap:balance;pointer-events:none;opacity:0;transform:scale(.4);transform-origin:var(--tip,80%) calc(100% + 10px);transition:opacity .16s,transform .16s}
+#say.on{opacity:1;transform:none;transition:opacity .1s,transform .28s cubic-bezier(.3,1.7,.5,1)}
+#say::after{content:"";position:absolute;left:var(--tip,80%);top:calc(100% - 1px);margin-left:-9px;border:9px solid transparent;border-top:12px solid #fff6ea;border-bottom:0}
+.row button:disabled{opacity:.45;cursor:default}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 @media (max-width:819px){.row{gap:4px 15px;font-size:14.5px;margin-top:9px}}
-@media (prefers-reduced-motion:reduce){#front,#lid{transition:none}}
+@media (prefers-reduced-motion:reduce){#front,#lid,#say,#say.on{transition:none}}
 </style>
 </head>
 <body>
 <h1 class="sr">Xaneh</h1>
 <svg id="scene" aria-hidden="false"></svg>
+<p id="say" role="status"></p>
 <div class="words" id="words">
   <p class="line"><span lang="fa" dir="rtl">خانه</span> Xaneh is Persian for house. This one makes software.</p>
   <p class="row"><span>Xaneh LLC, Yerevan</span></p>
@@ -59,7 +65,7 @@ const calm=matchMedia('(prefers-reduced-motion:reduce)').matches;
 const R=10, G=760;
 function track(x1,y1,x2,y2,o={}){
   const dx=x2-x1,dy=y2-y1,L=Math.hypot(dx,dy),ux=dx/L,uy=dy/L,s=dx>0?1:-1;
-  return Object.assign({x1,y1,x2,y2,L,ux,uy,nx:uy*s,ny:-ux*s,dir:s,balls:[],
+  return Object.assign({x1,y1,x2,y2,L,ux,uy,nx:uy*s,ny:-ux*s,dir:s,balls:[],due:0,
     at(d,z=0){return [x1+ux*d+this.nx*(R+2+z), y1+uy*d+this.ny*(R+2+z)]}},o);
 }
 const T={
@@ -81,38 +87,52 @@ const press={t:-1,ball:null,count:0};
 const clock={t:0,open:0,swings:0};
 let vane=1, vaneShow=1, balls=[], simT=0;
 const COL=['#ffce3d','#ff5a36','#f7f0e6','#3fc1b0'];
-const MAX=24;
 
 function ball(x,y,c){const b={x,y,c,rot:0,ox:0,oy:0,m:null};balls.push(b);return b}
 function ride(b,t,d,v=30,hit=0){b.hits=0;t.balls.push(b);b.m={k:'ride',t,d,v,z:0,vz:hit*.32}}
-function leave(b){if(b.m&&b.m.k==='ride'){const i=b.m.t.balls.indexOf(b);if(i>=0)b.m.t.balls.splice(i,1)}}
+function leave(b){if(b.m&&b.m.to){b.m.to.due--;b.m.to=null}if(b.m&&b.m.k==='ride'){const i=b.m.t.balls.indexOf(b);if(i>=0)b.m.t.balls.splice(i,1)}}
 /* a throw from here to a point, going up by `rise` first */
 function arc(b,x,y,rise,done){
   leave(b);const up=Math.max(rise,b.y-y+1,0),v=Math.sqrt(2*G*up),t=v/G+Math.sqrt(2*Math.max(1,y-b.y+up)/G);
   b.m={k:'arc',x0:b.x,y0:b.y,vx:(x-b.x)/t,vy:-v,t:0,T:t,done};
 }
 const full=t=>t.room&&t.balls.length>=t.room;
-function onto(b,t,d,rise=0){const [x,y]=t.at(d);arc(b,x,y,rise,hit=>full(t)?fling(b,130+Math.random()*40,-130):ride(b,t,d,34,hit))}
+const clear=(t,d)=>!full(t)&&!t.balls.some(o=>Math.abs(o.m.d-d)<2*R+1), ready=(t,d)=>!t.due&&clear(t,d);
+/* no room where it lands: it falls into the room */
+const spill=(b,t)=>t===T.W1?fling(b,130+Math.random()*40,-130):fling(b,(Math.random()-.5)*190,-80-Math.random()*70);
+function onto(b,t,d,rise=0){const [x,y]=t.at(d);arc(b,x,y,rise,hit=>clear(t,d)?ride(b,t,d,34,hit):spill(b,t));b.m.to=t;t.due++}
 function hop(b,pts,i,rise,end){
   if(i>=pts.length)return end(b);
   const p=pts[i];arc(b,p.x,p.y-R,i?rise:0,()=>{if('k'in p)p.k=1;hop(b,pts,i+1,rise,end)});
 }
+/* the ways down to the cellar: a hatch slides shut when that side of the cellar is full, and the balls stay on the first floor */
+const CELLAR=18,hatch=[{x1:272,x2:320,shut:false,p:0,n:0},{x1:400,x2:446,shut:false,p:0,n:0}];
+let topWait=0,crowd=[0,0];
 function top(b){
-  vane=-vane; if(vane<0&&[T.Q,T.A1,T.A2,T.A3].reduce((n,t)=>n+t.balls.length,0)>5)vane=1;          /* the left queue is full: send it right */
+  vane=-vane; if(vane<0&&[T.Q,T.A1,T.A2,T.A3].reduce((n,t)=>n+t.balls.length,0)>5&&crowd[0]>=crowd[1])vane=1;   /* the left queue is full: send it right */
+  if(!ready(vane<0?T.A1:T.B1,10)&&ready(vane<0?T.B1:T.A1,10))vane=-vane;
   onto(b,vane<0?T.A1:T.B1,10,4);
 }
+const topFree=()=>topWait<=0&&(ready(T.A1,10)||ready(T.B1,10));
+/* where a ball waits at the end of its track until there is room on the next one */
+const next={XR:topFree,XL:topFree,P1:()=>ready(T.PB,6),W2:()=>ready(T.P1,14),CL1:()=>ready(T.CL2,14),CR1:()=>ready(T.CR2,14)};
 const after={
-  XR:b=>arc(b,360,-698,0,()=>top(b)), XL:b=>arc(b,360,-698,0,()=>top(b)),
+  XR:b=>{topWait=.17;arc(b,360,-698,0,()=>top(b))}, XL:b=>{topWait=.17;arc(b,360,-698,0,()=>top(b))},
   A1:b=>onto(b,T.A2,12), A2:b=>onto(b,T.A3,14), A3:b=>onto(b,T.Q,38),
-  Q:b=>onto(b,T.Q2,14), Q2:b=>hop(b,stairs,0,15,b=>onto(b,T.CL1,20,13)),
+  Q:b=>onto(b,T.Q2,14), Q2:b=>hatch[0].shut?fling(b,-60,0):hop(b,stairs,0,15,b=>hatch[0].shut?fling(b,70,-70):onto(b,T.CL1,20,13)),
   B1:b=>hop(b,drums,0,24,b=>onto(b,T.W1,22,16)),
   W2:b=>onto(b,T.P1,14), P1:b=>onto(b,T.PB,6), PB:b=>onto(b,T.P2,6), P2:b=>onto(b,T.P3,12),
-  P3:b=>onto(b,T.CR1,24), CL1:b=>onto(b,T.CL2,14), CR1:b=>onto(b,T.CR2,14)
+  P3:b=>hatch[1].shut?fling(b,-60,0):onto(b,T.CR1,24), CL1:b=>onto(b,T.CL2,14), CR1:b=>onto(b,T.CR2,14)
 };
 for(const k in T)T[k].name=k;
 
 function step(dt){
-  simT+=dt;
+  simT+=dt;topWait-=dt;crowd=[0,0];hatch[0].n=hatch[1].n=0;
+  for(const b of balls){const i=b.x<360?0:1;if(b.m.k==='free')crowd[i]++;if(b.y>12&&b.m.k!=='lift')hatch[i].n++}
+  hatch.forEach((h,i)=>{
+    if(h.shut?h.n<=CELLAR-5:h.n>=CELLAR&&!balls.some(b=>b.x>h.x1-R&&b.x<h.x2+R&&Math.abs(b.y)<R+9)){h.shut=!h.shut;HATCH[i].off=!h.shut}
+    h.p+=((h.shut?1:0)-h.p)*Math.min(1,dt*14);
+  });
   /* the clock's pendulum lifts the gate once every second swing */
   const was=Math.sin(clock.t*Math.PI/1.05);clock.t+=dt;const is=Math.sin(clock.t*Math.PI/1.05);
   if(was<0&&is>=0&&++clock.swings%2===0){clock.open=.34;const b=T.Q.balls.reduce((a,b)=>!a||b.m.d>a.m.d?b:a,null);if(b&&b.m.d>T.Q.L-R-2)b.pass=true}
@@ -133,9 +153,7 @@ function step(dt){
       const ends=[T.CL2,T.CR2].map(t=>t.balls.find(b=>b.m.d>=t.L-1));
       let b=ends[lift.turn]||ends[1-lift.turn];lift.turn=1-lift.turn;
       if(b){
-        leave(b);
-        if(balls.length>MAX){balls.splice(balls.indexOf(b),1);if(b.el)b.el.remove()}
-        else{lift.cups[i]=b;b.ox=b.x-360;b.oy=b.y-(y-R);b.m={k:'lift',i}}
+        leave(b);lift.cups[i]=b;b.ox=b.x-360;b.oy=b.y-(y-R);b.m={k:'lift',i};
       }
     }
     if(!lift.cups[i]&&z>=a){
@@ -147,7 +165,7 @@ function step(dt){
   }
   /* tracks: the ball in front goes first */
   for(const k in T){
-    const t=T[k];t.balls.sort((a,b)=>b.m.d-a.m.d);let ahead=null;
+    const t=T[k];t.balls.sort((a,b)=>b.m.d-a.m.d);let ahead=null,wait=t.lift||t.hold||!!next[k]&&!next[k]();
     for(const b of [...t.balls]){
       const m=b.m;
       if(t.belt)m.v+=(t.belt-m.v)*Math.min(1,dt*8);
@@ -155,7 +173,7 @@ function step(dt){
       let d=m.d+m.v*dt,stop=1e9;
       if(ahead)stop=ahead.m.d-2*R-1;
       if(t.gate&&!b.pass)stop=Math.min(stop,t.L-R);
-      if(t.lift||t.hold)stop=Math.min(stop,t.L);
+      if(wait)stop=Math.min(stop,t.L);
       if(t.press&&!b.done&&m.d<=t.press){
         stop=Math.min(stop,t.press);
         if(d>=t.press-.5&&press.t<0){press.t=0;press.ball=b}
@@ -164,9 +182,9 @@ function step(dt){
       b.rot+=(d-m.d)/R*t.dir*(t.belt?0:1);
       m.d=d;m.vz-=G*dt;m.z+=m.vz*dt;if(m.z<0){m.z=0;m.vz=m.vz<-40?-m.vz*.32:0}
       [b.x,b.y]=t.at(d,m.z);ahead=b;
-      if(d>=t.L&&!t.lift&&!t.hold){
+      if(d>=t.L&&!wait){
         b.done=b.pass=false;
-        after[k](b);ahead=null;
+        after[k](b);ahead=null;wait=wait||!!next[k];
       }
     }
   }
@@ -186,7 +204,7 @@ function step(dt){
   const pool=balls.filter(b=>spilled(b)&&b.m.age>.5);
   if(pool.length>POOL&&lipWait<=0){
     const first=pool.reduce((a,b)=>b.x<a.x?b:a);
-    if(first.x<622&&Math.abs(first.m.vy)<60){detach(first);onto(first,T.W2,18,42);lipWait=.7}
+    if(first.x<622&&Math.abs(first.m.vy)<60&&ready(T.W2,18)){detach(first);onto(first,T.W2,18,42);lipWait=.7}
   }
   for(const b of [...balls]){
     const m=b.m;
@@ -194,7 +212,7 @@ function step(dt){
     else if(m.k==='arc'){
       m.t+=dt;const t=Math.min(m.t,m.T);
       b.x=m.x0+m.vx*t;b.y=m.y0+m.vy*t+G*t*t/2;b.rot+=m.vx*dt/R*.6;
-      if(m.t>=m.T)m.done(m.vy+G*m.T);
+      if(m.t>=m.T){if(m.to){m.to.due--;m.to=null}m.done(m.vy+G*m.T)}
     }
     const f=Math.exp(-dt*9);b.ox*=f;b.oy*=f;
   }
@@ -206,9 +224,9 @@ const BOX=[
   [0,-458,76,-446,94],[112,-458,334,-446,94],[386,-458,630,-446,653],[676,-458,720,-446,653],
   [0,-234,32,-222,50],[68,-234,334,-222,50],[386,-234,396,-222,415],[434,-234,720,-222,415],
   [0,-8,272,8,296],[320,-8,334,8,296],[386,-8,400,8,423],[446,-8,720,8,423],[0,122,720,134,360],
-  ...stairs.map(q=>[q.x-18,q.y,q.x+18,-8,296]),...drums.map(q=>[q.x-19,q.y,q.x+19,-458,653])
+  ...stairs.map((q,i)=>[i?q.x-18:10,q.y,q.x+18,-8,296]),...drums.map(q=>[q.x-19,q.y,q.x+19,-458,653])
 ];
-const SHELF=[208,-132,326,-124],LIP=[582,-262,588,-234];BOX.push(SHELF,LIP);
+const SHELF=[208,-132,326,-124],LIP=[582,-262,588,-234],HATCH=hatch.map(h=>Object.assign([h.x1,-8,h.x2,8,(h.x1+h.x2)/2],{off:true}));BOX.push(SHELF,LIP,...HATCH);
 const spilled=b=>b.m.k==='free'&&b.x>588&&b.x<706&&b.y>-300&&b.y<-234, POOL=4;let lipWait=0;
 const line=(x1,y1,x2,y2,w,t)=>({x1,y1,dx:x2-x1,dy:y2-y1,q:(x2-x1)**2+(y2-y1)**2,w,t});
 const LINES=[...Object.values(T).map(t=>line(t.x1,t.y1,t.x2,t.y2,2,t)),line(-62,-413,530,-921,12),line(782,-413,190,-921,12)];
@@ -227,15 +245,17 @@ function shoot(b){
   const a=Math.random()*Math.PI*2,v=720+Math.random()*380;b.hits=0;
   fling(b,Math.cos(a)*v,Math.sin(a)*v);shots++;burst(b.x,b.y,COL[b.c]);
 }
-function gone(b){detach(b);balls.splice(balls.indexOf(b),1);if(b.el)b.el.remove();if(balls.length<WANT)dropIn()}
+function gone(b){detach(b);balls.splice(balls.indexOf(b),1);if(b.el)b.el.remove();dropIn()}   /* it comes back from the sky */
 /* a ball that got stuck hops to the nearest place where the work goes on */
 function backToWork(b){
-  const L=b.x<360;
-  if(b.y>0){const t=L?T.CL2:T.CR2;return onto(b,t,clamp((b.x-t.x1)/t.ux,14,t.L-30),24)}
-  if(b.y<-452)return L?onto(b,T.A3,20,20):onto(b,T.W1,22,26);
-  if(b.y<-228&&b.x>596&&b.y<-300)return fling(b,130,-120);      /* on top of the wheel's queue: down to the floor */
-  if(b.y<-228)return L?onto(b,T.Q2,14,20):onto(b,T.W2,20,30);
-  return L?onto(b,T.CL1,20,30):onto(b,T.CR1,24,30);
+  const L=b.x<360,go=(t,d,rise)=>ready(t,d)&&(onto(b,t,d,rise),true);let ok;
+  if(b.y<-775){const t=L?T.XL:T.XR;ok=go(t,clamp((b.x-t.x1)/t.ux,6,t.L-30),24)}
+  else if(b.y>0){const t=L?T.CL2:T.CR2;ok=go(t,clamp((b.x-t.x1)/t.ux,14,t.L-30),24)}
+  else if(b.y<-452)ok=L?go(T.A3,20,20):go(T.W1,22,26);
+  else if(b.y<-300&&b.x>596){fling(b,130,-120);ok=true}          /* on top of the wheel's queue: down to the floor */
+  else if(b.y<-228)ok=L?go(T.Q2,14,20):go(T.W2,20,30);
+  else if(!hatch[L?0:1].shut)ok=L?go(T.CL1,20,30):go(T.CR1,24,30);
+  if(!ok){b.m.slow=0;b.m.age=1;if(b.x>258&&b.x<326&&b.y>-222&&b.y<-120)fling(b,-190,-170)}   /* no room anywhere: it waits */
 }
 function fly(b,dt){
   const m=b.m;m.age+=dt;m.vy+=G*dt;
@@ -251,12 +271,13 @@ function fly(b,dt){
     if(d>=R+q.w)continue;
     const v=hit(ex/d,ey/d,R+q.w-d),t=q.t;
     /* a soft landing on a track: it joins the others */
-    if(t&&u>0&&u<1&&ey<0&&m.age>.3&&v<140&&!full(t)){
+    if(t&&u>0&&u<1&&ey<0&&m.age>.3&&v<140&&clear(t,u*t.L)){
       const along=m.vx*t.ux+m.vy*t.uy;
       if(along>-50)return ride(b,t,u*t.L,Math.max(16,along));
     }
   }
   for(const q of BOX){
+    if(q.off)continue;
     const ex=b.x-clamp(b.x,q[0],q[2]),ey=b.y-clamp(b.y,q[1],q[3]),d=Math.hypot(ex,ey);
     if(d>=R)continue;
     if(d<.01){b.y=q[1]-R;m.vy=-Math.abs(m.vy)*.5;continue}
@@ -317,15 +338,16 @@ function hunt(dt){
   const c=cat;c.keen=Math.max(0,c.keen-dt);c.pause=Math.max(0,c.pause-dt);
   if(c.strike){
     const k=c.strike,b=k.b;k.t-=dt;if(k.t>0)return;
-    c.strike=null;c.pause=.14;
+    c.strike=null;c.pause=.14+Math.min(1.1,Math.max(0,c.near6-6)*.06);
     if(b.m.k!=='free'||!balls.includes(b)||Math.hypot(b.x-k.x,b.y-k.y)>R+15)return;
     const a=Math.atan2(b.y+150,b.x-276)+(Math.random()-.5)*2,v=760+Math.random()*330,n=(b.hits||0)+1;
     fling(b,Math.cos(a)*v,Math.sin(a)*v);b.hits=n;c.hits++;burst(b.x,b.y,COL[b.c]);return;
   }
   if(c.held||c.pause)return;
-  let best=null,m=106;const T0=.13;
+  let best=null,m=106;const T0=.13,many=c.near6>6;c.near6=0;
   for(const b of balls){
-    if(b.m.k!=='free'||(b.hits||0)>=LONG||roomOf(b)!=='GA')continue;
+    if(b.m.k!=='free'||roomOf(b)!=='GA')continue;
+    c.near6++;if((b.hits||0)>=LONG||many&&Math.hypot(b.m.vx,b.m.vy)<120)continue;
     const x=b.x+b.m.vx*T0,y=b.y+b.m.vy*T0+G*T0*T0/2,d=Math.hypot(x-277,y+146);
     if(x>14&&x<326&&y>-222&&y<-8&&d<m){m=d;best={b,x,y}}
   }
@@ -336,10 +358,13 @@ function hunt(dt){
 }
 function dropIn(x,y){
   const px=clamp(x??lerp(250,470,Math.random()),215,505),t=px>360?T.XR:T.XL;
-  if(balls.length>MAX+6)return;
   const d=clamp(Math.abs(px-t.x1)/Math.abs(t.ux),6,t.L-30),[tx,ty]=t.at(d);
   const b=ball(tx,Math.min(y??-1100,ty-50),Math.floor(Math.random()*COL.length));
-  arc(b,tx,ty,0,hit=>ride(b,t,d,60,hit));
+  const land=hit=>{
+    for(let e=d;e>4;e-=2*R+2)if(clear(t,e))return ride(b,t,e,60,e===d?hit:0);
+    arc(b,tx,ty,30+Math.random()*60,land);
+  };
+  arc(b,tx,ty,0,land);
 }
 
 /* ---------- the drawing ---------- */
@@ -428,6 +453,7 @@ svg.innerHTML=`
   <g id="cups"></g>
   <path id="vane" d="M-24 0H24" stroke="var(--beam)" stroke-width="5" stroke-linecap="round"/>
   <g id="balls"></g>
+  <g id="hatch" fill="var(--beam)">${hatch.map(h=>`<rect x="${h.x1}" y="-5" width="${h.x2-h.x1}" height="10" rx="2"/>`).join('')}</g>
   <!-- the structure, with the holes the balls fall through -->
   <g fill="var(--wall)">
     <path d="M0 0V-470H14V0ZM706 0V-470H720V0Z"/>
@@ -450,14 +476,15 @@ svg.innerHTML=`
   <g clip-path="url(#shape)"><g id="front">
     <path d="${OUT}" fill="url(#stone)"/>
     ${[[92,-398],[242,-398],[392,-398],[542,-398],[92,-182],[542,-182]].map(([x,y],i)=>`<g transform="translate(${x} ${y})"><path d="M-9 -9H95V121H-9Z" fill="var(--wall2)"/><rect width="86" height="112" fill="var(--glass)"/><rect class="${i===1||i===5?'home':''}" width="86" height="112" fill="var(--lamp)" opacity="0"/><path d="M43 0V112M0 40H86" stroke="var(--wall)" stroke-width="6"/></g>`).join('')}
-    <path d="M300 0V-150a60 60 0 0 1 120 0V0Z" fill="var(--wall2)"/><path d="M312 0V-150a48 48 0 0 1 96 0V0Z" fill="var(--earth)"/><circle cx="394" cy="-84" r="5" fill="var(--beam)"/>
+    <path d="M300 0V-150a60 60 0 0 1 120 0V0Z" fill="var(--wall2)"/><path d="M312 0V-150a48 48 0 0 1 96 0V0Z" fill="var(--lamp)"/><g id="leaf"><path d="M312 0V-150a48 48 0 0 1 96 0V0Z" fill="var(--earth)"/><circle cx="394" cy="-84" r="5" fill="var(--beam)"/></g>
     <circle cx="360" cy="-560" r="38" fill="var(--wall2)"/><circle cx="360" cy="-560" r="29" fill="var(--glass)"/>
   </g></g>
+  <g id="out"></g>
   <!-- the roof: two beams that cross -->
   <g stroke="var(--beam)" stroke-width="24"><path d="M-62 -413L530 -921"/><path d="M782 -413L190 -921"/></g>
 </g>`;
 
-const el={};for(const id of ['air','stars','sun','disc','bite','ground','letters','house','gate','pend','bob','hh','mh','tail','head','eyes','wheel','g1','g2','rod','pad','count','cups','vane','balls','face','fx','mouse','paws','hands'])el[id]=$(id);
+const el={};for(const id of ['air','stars','sun','disc','bite','ground','letters','house','gate','pend','bob','hh','mh','tail','head','eyes','wheel','g1','g2','rod','pad','count','cups','vane','balls','face','fx','mouse','paws','hands','leaf','out','say'])el[id]=$(id);
 el.cups.innerHTML=lift.cups.map(()=>`<path d="M-15 -9V2H15V-9" fill="none" stroke="var(--cellink)" stroke-width="4" stroke-linejoin="round"/>`).join('');
 const cups=[...el.cups.children],belts=[...document.querySelectorAll('.belt')],bulbs=[...document.querySelectorAll('.bulb')];
 const glow={AT:0,UA:0,UB:0,GA:0,GB:0},litEl=Object.fromEntries(Object.keys(glow).map(k=>[k,$('l-'+k)]));
@@ -470,9 +497,10 @@ function draw(dt){
     if(!b.el){b.el=document.createElementNS(NS,'g');b.el.innerHTML=`<circle r="${R}" stroke="#14101c" stroke-width="2.5"/><path d="M-5 0H5" stroke="#14101c" stroke-width="2.5" stroke-linecap="round"/>`;el.balls.append(b.el)}
     if(b.pc!==b.c){b.pc=b.c;b.el.firstChild.setAttribute('fill',COL[b.c])}
     const fv=b.m.k==='free'?Math.hypot(b.m.vx,b.m.vy):0,q=clamp((fv-200)/900,0,1)*.42,a=q?Math.atan2(b.m.vy,b.m.vx)*57.3:0;
-    b.el.setAttribute('transform',`translate(${(b.x+b.ox).toFixed(2)} ${(b.y+b.oy).toFixed(2)}) `+(q?`rotate(${a.toFixed(1)}) scale(${(1+q).toFixed(3)} ${(1-q*.5).toFixed(3)}) rotate(${(b.rot*57.3-a).toFixed(1)})`:`rotate(${(b.rot*57.3).toFixed(1)})`));
-    b.el.firstChild.setAttribute('stroke',b===aim?'#fff':'#14101c');
-    const r=roomOf(b);if(r&&!(spilled(b)&&Math.hypot(b.m.vx,b.m.vy)<25))on[r]=1;
+    const tf=`translate(${(b.x+b.ox).toFixed(2)} ${(b.y+b.oy).toFixed(2)}) `+(q?`rotate(${a.toFixed(1)}) scale(${(1+q).toFixed(3)} ${(1-q*.5).toFixed(3)}) rotate(${(b.rot*57.3-a).toFixed(1)})`:`rotate(${(b.rot*57.3).toFixed(1)})`);
+    if(tf!==b.tf)b.el.setAttribute('transform',b.tf=tf);
+    if(b.hot!==(b===aim)){b.hot=b===aim;b.el.firstChild.setAttribute('stroke',b.hot?'#fff':'#14101c')}
+    const r=roomOf(b);if(r&&!(b.m.k==='free'&&fv<25))on[r]=1;
   }
   play(dt);if(cat.on)on.GA=1;
   for(const k in glow){const t=on[k]||0;glow[k]+=(t-glow[k])*Math.min(1,dt*(t?7:1.3));litEl[k].setAttribute('opacity',(glow[k]*lerp(.12,1,night)).toFixed(3))}
@@ -488,13 +516,15 @@ function draw(dt){
   el.rod.setAttribute('d',`M562 -210V${py}`);el.pad.setAttribute('y',py);
   el.count.textContent=String(press.count%10000).padStart(4,'0');
   el.vane.setAttribute('transform',`translate(360 -722) rotate(${-vaneShow*20})`);
+  hatch.forEach((h,i)=>{const e=$('hatch').children[i];e.setAttribute('visibility',h.p>.02?'visible':'hidden');e.setAttribute('transform',`translate(${((i?1:-1)*(1-h.p)*(h.x2-h.x1)).toFixed(1)} 0)`)});
   belts.forEach(b=>b.setAttribute('stroke-dashoffset',(-simT*b.dataset.v*b.dataset.dir%14).toFixed(2)));
   /* the cat follows the nearest ball in its room */
   let near=null,best=1e9;for(const b of balls)if(roomOf(b)==='GA'){const d=Math.hypot(b.x-276,b.y+180);if(d<best){best=d;near=b}}
+  cat.talk=Math.max(0,cat.talk-dt);if(cat.talk&&!cat.on)near=null;
   const eye=cat.on||cat.near?cat.see:near;if(cat.on||cat.near)best=60;near=eye;
   const tx=near?clamp((near.x-272)/60,-1,1):0,ty=near?clamp((near.y+178)/70,-1,1):.2,f=Math.min(1,dt*(cat.on?18:8));
   look[0]+=(tx-look[0])*f;look[1]+=(ty-look[1])*f;wag+=((near&&best<130?1:.25)-wag)*Math.min(1,dt*3);
-  el.head.setAttribute('transform',`translate(${(-4+look[0]*7).toFixed(1)} ${(-42+look[1]*4).toFixed(1)}) rotate(${(look[0]*9).toFixed(1)})`);
+  el.head.setAttribute('transform',`translate(${(-4+look[0]*7).toFixed(1)} ${(-42+look[1]*4).toFixed(1)}) rotate(${(look[0]*9+(cat.talk?Math.sin(simT*15)*3:0)).toFixed(1)})`);
   el.eyes.setAttribute('transform',`translate(${(look[0]*2.6).toFixed(1)} ${(look[1]*1.8).toFixed(1)})`);
   for(const e of el.eyes.children)e.setAttribute('rx',cat.on||cat.keen?3.3:1.8);
   if(!cat.blink&&Math.random()<dt/6)cat.blink=.13;cat.blink=Math.max(0,cat.blink-dt);
@@ -504,7 +534,7 @@ function draw(dt){
 
 /* ---------- the cat and the mouse ---------- */
 const ptr={in:false,x:0,y:0,v:0,at:0,touch:false,left:0};
-const cat={on:false,near:false,see:null,held:0,tries:0,rest:0,wait:0,turn:0,blink:0,ox:0,oy:0,strike:null,keen:0,pause:0,tried:0,hits:0,
+const cat={on:false,near:false,see:null,held:0,tries:0,rest:0,wait:0,turn:0,blink:0,ox:0,oy:0,strike:null,keen:0,pause:0,tried:0,hits:0,near6:0,talk:0,
   paws:[266,288].map(x=>({sx:x,sy:-146,x,y:-134,p:1,tx:0,ty:0,test:false}))};
 const reach=(w,x,y,max=92)=>{const dx=x-w.sx,dy=y-w.sy,d=Math.hypot(dx,dy)||1,k=Math.min(1,max/d);return [w.sx+dx*k,w.sy+dy*k]};
 function swing(x,y,test){const w=cat.paws[cat.turn];cat.turn=1-cat.turn;[w.tx,w.ty]=reach(w,x,y);w.p=0;w.test=test}
@@ -563,6 +593,67 @@ function burst(x,y,c){
   g.innerHTML=`<g>${[...Array(9)].map((_,i)=>`<path transform="rotate(${i*40+Math.random()*20})" d="M0 -15V-${26+Math.random()*10|0}" stroke="${i%2?c:'#fff'}" stroke-width="4" stroke-linecap="round"/>`).join('')}</g>`;
   el.fx.append(g);g.firstChild.animate([{transform:'scale(.5)',opacity:1},{transform:'scale(1.7)',opacity:0}],{duration:340,easing:'ease-out'}).onfinish=()=>g.remove();
 }
+
+/* ---------- the cat talks: at every seventh ball a visitor adds ---------- */
+const EVERY=7;
+const FIRST=["dude, that's enough","ok, why?"];
+const PHRASES=["seriously?","again?","still going?","please stop","you can stop now","i said enough","no more. thank you.","that was the last one, right?","stop. i mean it this time.","nobody asked for more","oh good. more.","great. another one.","one more and i scream","we talked about this","was that really needed?","how about zero more?","enough is a real word, you know","i was hoping you got bored","let's call it a day","the answer is still no","you made your point","ok, we get it","that's plenty","less. try less.","and... stop.","you really like that button","is your finger ok?","drink some water","don't you have a meeting?","is this your job?","who hurt you?","does your boss know?","there are other websites, you know","go outside. it's nice there.","you must be fun at parties","i have so many questions for you","what's your plan here?","did someone dare you?","are you winning?","blink twice if you need help","your mouse needs a break","call your mom instead","you had other plans today, right?","i admire it. i also hate it.","are we doing this all day?","you're not even tired?","ok, now you're showing off","is this a test?","your coffee is getting cold","i'm telling everyone about you","i was sleeping","i had one nap planned","this was a quiet house","i'm a cat, not a goalkeeper","i only have so many paws","my paws are tired","i do this for no salary","i was promised a sunny window","this is my shelf","not on my shelf","my tail is down there somewhere","i can't nap in this","i miss the silence","feed me first, then we talk","where is my dinner?","i'd rather chase a laser","is any of these a fish?","there goes another life","i could be in a box right now","a cardboard box. that's all i wanted.","i don't even like balls","ok, i like one of them","i licked that one","i'm going to pretend i'm asleep","purring is cancelled","the house is full","where do i put this one?","the floor is gone","i can't see the stairs","the stairs are closed today","this is a house, not a warehouse","we're out of room","the walls are sweating","try next door","the cellar says no","someone has to clean this","guess who cleans this. not me.","breathe in, everyone","please use the other house","there was a floor here once","it's getting cozy. too cozy.","fire safety called","standing room only","we need a bigger house","i found a ball in my ball","mind the balls","the plant didn't ask for this","think of the plant","the rent just went up","who gave you the keys?","the wheel wants a break","the lift is filing a complaint","the lift has feelings too","the clock saw everything","the press needs a holiday","something just squeaked","that sound is new","it was fine before you came","i hope you kept the receipt","this voids the warranty","i'm not fixing that","was that a crack?","the gears are talking about you","you broke it. probably.","it still works. somehow.","somebody engineered this, you know","gravity is working overtime","physics called. it's upset.","is something burning?","the wheel is getting dizzy","we were so efficient this morning","there's a queue for the queue","please hold. all cups are busy.","the machine is doing its best","turn it off and on again","keep going and see","i know where you click","i will open that door","don't make me open the door","you'll regret this","i'm writing this down","i'm calling someone","i'm counting, you know","let's make a deal. you stop.","i'll give you a fish to stop","i have a button too","careful. i bite.","next one goes in your pocket","i can throw them back","you clean, i watch","last warning. again.","i'm this close to leaving","my lawyer is also a cat","i'll sit on your keyboard","i'll knock over your glass","remember, i have claws","one of us has to give up","it won't be me","fine. this means war.","i'll remember this","so, how was your day?","why not, i guess","what even is enough?","we are all balls, in a way","everything rolls downhill","it's only balls. it's only life.","round things. endless round things.","is this art?","maybe this is happiness","i've stopped asking","i used to have dreams","nothing matters. add another.","at this point, sure","ok. this is my life now.","let it roll","i see no end to this","somewhere, a dog is laughing","is this what you came for?","time is a circle. so are these.","i feel nothing now","and yet, you continue","what would a wise cat do?","chaos. nice.","i'm not mad. i'm impressed.","ok, i'm a little proud of you","wow. a ball. how new.","oh look, it's round","oh joy. a ball.","that one looks different. no, wait.","i'll name this one steve","can the next one be a cube?","do you have it in blue?","surprise me. don't add one.","lovely. truly.","best day ever","just what we needed","i was worried we'd run out","yes, very funny","ha. ha.","slow clap","applause. now stop.","good talk","did you hear that? me neither.","you missed a spot","bold choice","interesting strategy","tell me more. actually, don't.","five stars. never again.","and the crowd goes mild","ok, that one was nice"];
+let added=0,rounds=0,bag=[],quiet=0;
+function phrase(){                                               /* none comes back before all the others had their turn */
+  if(!bag.length){bag=[...PHRASES];for(let i=bag.length-1;i>0;i--){const j=Math.random()*(i+1)|0;[bag[i],bag[j]]=[bag[j],bag[i]]}}
+  return bag.pop();
+}
+function say(t){
+  const e=el.say;e.classList.remove('on');e.textContent=t;e.style.width='';
+  const line=document.createRange();line.selectNodeContents(e);   /* as wide as its longest line */
+  const scale=e.getBoundingClientRect().width/e.offsetWidth||1;
+  e.style.width=Math.ceil(Math.max(...[...line.getClientRects()].map(q=>q.width))/scale)+32+'px';
+  const w=e.offsetWidth,h=e.offsetHeight,ax=view.hx+262*view.s,ay=view.gy-207*view.s,x=clamp(ax-w*.78,10,view.W-w-10);
+  e.style.left=x+'px';e.style.top=ay-h-12+'px';e.style.setProperty('--tip',clamp(ax-x,20,w-20)+'px');
+  void e.offsetWidth;e.classList.add('on');quiet=2.2+t.length*.055;cat.talk=.9;cat.keen=1.2;
+}
+const hush=()=>{quiet=0;el.say.classList.remove('on')};
+const FULL=100;
+function add(x,y){                                               /* a ball from a visitor */
+  if(!open||party.on)return;
+  run=true;dropIn(x,y);added++;
+  if(added>=FULL)return party.start();
+  if(added%EVERY===0)say(rounds===0&&FIRST[added/EVERY-1]||phrase());
+}
+/* at a hundred: the house closes, the door opens, everything on the first floor leaves, and the house opens again */
+const party={on:false,back:false,at:0,t:0,door:0,line:[],gap:.1,wait:0,out:[],
+  start(){this.on=true;this.at=0;this.t=0;setOpen(false);$('door').disabled=true},
+  tick(dt){
+    if(this.on){
+      this.t+=dt;const go=n=>{this.at=n;this.t=0};
+      if(this.at===0){if(this.t>1.75)go(1)}
+      else if(this.at===1){this.door=Math.min(1,this.t/.6);
+        if(this.t>.75){
+          this.line=balls.filter(b=>{const r=roomOf(b);return r==='GA'||r==='GB'}).sort((a,b)=>Math.abs(a.x-360)-Math.abs(b.x-360));
+          this.gap=clamp(5/(this.line.length||1),.035,.13);go(2);
+        }}
+      else if(this.at===2){while(this.t>this.gap&&this.line.length){this.t-=this.gap;this.leave(this.line.shift())}if(!this.line.length)go(3)}
+      else if(this.at===3){if(this.t>1){this.door=Math.max(0,1-(this.t-1)/.5);if(this.t>1.5)go(4)}}
+      else{this.on=false;this.back=true;added=0;rounds++;$('door').disabled=false;while(balls.length<WANT)dropIn()}
+      const k=this.door,e=1-(1-k)**2;el.leaf.setAttribute('transform',`translate(312 0) skewY(${(-e*7).toFixed(2)}) scale(${(1-e*.86).toFixed(3)} 1) translate(-312 0)`);
+    }
+    if(this.back&&!this.out.length){this.back=false;if(!open)setOpen(true)}
+    for(const o of [...this.out]){
+      o.age+=dt;o.vy+=G*dt;o.x+=o.vx*dt;o.y+=o.vy*dt;o.rot+=o.vx*dt/R;
+      const f=clamp(o.age/.45,0,1),floor=o.lane*f-R;
+      if(o.y>floor){o.y=floor;o.vy=o.vy>70?-o.vy*.5:0}
+      if(o.x<edge[0]||o.x>edge[1]){o.el.remove();this.out.splice(this.out.indexOf(o),1);continue}
+      o.el.setAttribute('transform',`translate(${o.x.toFixed(1)} ${o.y.toFixed(1)}) scale(${(.78+.22*f).toFixed(2)}) rotate(${(o.rot*57.3).toFixed(0)})`);
+    }
+  },
+  leave(b){
+    if(!balls.includes(b))return;
+    detach(b);balls.splice(balls.indexOf(b),1);
+    const e=b.el,dir=Math.random()<.58?-1:1;el.out.append(e);
+    this.out.push({el:e,x:360+(Math.random()-.5)*46,y:-R-Math.random()*50,vx:dir*(230+Math.random()*300),vy:-70-Math.random()*230,lane:Math.random()*22,rot:b.rot,age:0});
+  }
+};
+const outside=b=>!indoors(b.x,b.y);
 
 /* ---------- the sky: the real height of the sun over Yerevan ---------- */
 const hex=h=>[1,3,5].map(i=>parseInt(h.slice(i,i+2),16));
@@ -627,9 +718,9 @@ function layout(){
 
 /* ---------- hands ---------- */
 let open=false,last=0,run=!calm;
-const setOpen=v=>{open=v;document.body.classList.toggle('open',v);$('door').textContent=v?'Close the house':'Open the house';$('drop').disabled=!v;$('drop').style.opacity=v?1:.45};
-$('door').onclick=()=>setOpen(!open);
-$('drop').onclick=()=>{run=true;dropIn()};
+const setOpen=v=>{open=v;document.body.classList.toggle('open',v);$('door').textContent=v?'Close the house':'Open the house';$('drop').disabled=!v;if(!v)hush()};
+$('door').onclick=()=>{if(!party.on){party.back=false;setOpen(!open)}};
+$('drop').onclick=()=>add();
 $('now').onclick=()=>{pinned=null;sky()};
 const inHouse=e=>[(e.clientX-view.hx)/view.s,(e.clientY+scrollY-view.gy)/view.s];
 let hitOne=false;
@@ -646,7 +737,7 @@ svg.addEventListener('pointerdown',e=>{
   if(b){hitOne=true;run=true;shoot(b)}
 });
 /* a click on the sky drops one in; indoors a click is only for the balls and the cat */
-svg.addEventListener('click',e=>{if(!open||hitOne||e.target.closest('#sun'))return;const [x,y]=inHouse(e);if(!indoors(x,y)){run=true;dropIn(x,y)}});
+svg.addEventListener('click',e=>{if(!open||hitOne||e.target.closest('#sun'))return;const [x,y]=inHouse(e);if(!indoors(x,y))add(x,y)});
 const toHour=x=>clamp((x-view.sx0)/(view.sx1-view.sx0),0,.9999)*24;
 el.sun.addEventListener('pointerdown',e=>{el.sun.setPointerCapture(e.pointerId);el.sun.dataset.d=1});
 el.sun.addEventListener('pointermove',e=>{if(el.sun.dataset.d){pinned=toHour(e.clientX);sky()}});
@@ -662,7 +753,9 @@ if(calm){setOpen(true)}else setTimeout(()=>setOpen(true),900);
 let bank=0;
 function frame(t){
   const dt=Math.min(.05,(t-last)/1000||0);last=t;
-  if(open){if(run){bank+=dt;while(bank>1/120){step(1/120);bank-=1/120}}draw(dt)}
+  /* closed, the machine stands still; but what is still out in the air comes home first */
+  if(open||balls.some(outside)){if(run){bank+=dt;while(bank>1/120){step(1/120);bank-=1/120}}draw(dt)}
+  party.tick(dt);if(quiet&&(quiet-=dt)<=0)hush();
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
